@@ -11,7 +11,6 @@
 
 import { EmailMessage } from "cloudflare:email";
 
-const FROM = "continuum@windowsticker.org"; // a zone with Email Routing on
 const EVENTS = new Set([
   "first_open", "upgrade", "onboarded", "first_habit", "first_completion", "active",
   // 3.11+: what people do, at most once a day each
@@ -123,12 +122,13 @@ function habitStats(rows) {
 
 // Best effort: the row in D1 is the record, the email is the nudge.
 async function mail(env, kind, text, version, os) {
-  if (!env.MAIL || !env.FEEDBACK_TO) return;
+  if (!env.MAIL || !env.FEEDBACK_TO || !env.FEEDBACK_FROM) return;
+  const from = env.FEEDBACK_FROM;
   const raw = [
-    `From: Continuum <${FROM}>`,
+    `From: Continuum <${from}>`,
     `To: ${env.FEEDBACK_TO}`,
     `Subject: Continuum feedback (${kind}, ${version || "?"})`,
-    `Message-ID: <${crypto.randomUUID()}@windowsticker.org>`,
+    `Message-ID: <${crypto.randomUUID()}@${from.split("@")[1]}>`,
     `Date: ${new Date().toUTCString()}`,
     "MIME-Version: 1.0",
     "Content-Type: text/plain; charset=utf-8",
@@ -139,7 +139,7 @@ async function mail(env, kind, text, version, os) {
     `-- ${kind} · app ${version || "?"} · iOS ${os || "?"}`,
   ].join("\r\n");
   try {
-    await env.MAIL.send(new EmailMessage(FROM, env.FEEDBACK_TO, raw));
+    await env.MAIL.send(new EmailMessage(from, env.FEEDBACK_TO, raw));
   } catch (e) {
     console.log("feedback mail failed", e.message);
   }

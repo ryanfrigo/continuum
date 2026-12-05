@@ -4,6 +4,8 @@
   "compatibility_date": "2026-10-01",
   // Feedback is mailed to FEEDBACK_TO (a secret, so the address stays out of
   // this public repo). Must be a verified Email Routing destination.
+  // FEEDBACK_FROM is also a secret: the sender, on a zone with Email Routing on.
+  // Set both with `wrangler secret put` before a deploy, or no mail is sent.
   "send_email": [{ "name": "MAIL" }],
   "d1_databases": [
     {
