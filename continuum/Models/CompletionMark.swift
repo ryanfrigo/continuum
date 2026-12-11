@@ -121,11 +121,31 @@ enum CompletionLedger {
         return changed
     }
 
-    /// Delete a habit's ledger along with the habit.
+    /// Marks written under another calendar's year, moved to their Gregorian
+    /// day (see ContinuumDay.repaired). Returns true if anything changed.
+    @discardableResult
+    static func repairDays(in context: ModelContext) -> Bool {
+        guard let marks = try? context.fetch(FetchDescriptor<CompletionMark>()) else { return false }
+        var changed = false
+        for mark in marks where ContinuumDay.repaired(mark.dayKey) != mark.dayKey {
+            mark.dayKey = ContinuumDay.repaired(mark.dayKey)
+            changed = true
+        }
+        return changed
+    }
+
+    /// No day has this key. A false mark for it says the habit itself was
+    /// deleted on purpose, so another device's HistoryVault won't call it lost.
+    static let deletedHabit = 0
+
+    /// Delete a habit's ledger along with the habit, leaving one mark that says so.
     static func deleteMarks(for habitIds: Set<UUID>, in context: ModelContext) {
         guard let marks = try? context.fetch(FetchDescriptor<CompletionMark>()) else { return }
         for mark in marks where habitIds.contains(mark.habitId) {
             context.delete(mark)
+        }
+        for id in habitIds {
+            context.insert(CompletionMark(habitId: id, dayKey: deletedHabit, isCompleted: false))
         }
     }
 }

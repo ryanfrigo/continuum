@@ -44,6 +44,8 @@ private enum ScreenshotSeed {
 
     static func seed(unformed: Set<String> = [], habits: [(name: String, start: Int, missed: [Int], doneToday: Bool)] = ScreenshotSeed.habits) throws {
         let ctx = continuumApp.sharedModelContainer.mainContext
+        // Cleared on purpose, so the app shouldn't offer the old ones back
+        HistoryVault.shared.forgetAll()
         for habit in try ctx.fetch(FetchDescriptor<Habit>()) { ctx.delete(habit) }
         for mark in try ctx.fetch(FetchDescriptor<CompletionMark>()) { ctx.delete(mark) }
 

@@ -66,20 +66,20 @@ class SoundManager {
         echo.wetDryMix = 14
         room.loadFactoryPreset(.mediumRoom)
         room.wetDryMix = 22
-        for unit in [bus, echo, room] as [AVAudioNode] { engine.attach(unit) }
+        for unit in [bus, echo, room] + playerNodes as [AVAudioNode] { engine.attach(unit) }
+        connectGraph()
+        startEngine()
+        prepareHapticEngine()
+    }
+
+    /// Once at launch, and again only if a tone is refused. Reconnecting per
+    /// beep mutates the graph mid-playback, which is both expensive and glitchy.
+    private func connectGraph() {
         engine.connect(bus, to: echo, format: nil)
         engine.connect(echo, to: room, format: nil)
         engine.connect(room, to: engine.mainMixerNode, format: nil)
-        for node in playerNodes {
-            engine.attach(node)
-            if let format = audioFormat {
-                // Connected once. Reconnecting per beep mutates the graph
-                // mid-playback, which is both expensive and glitchy.
-                engine.connect(node, to: bus, format: format)
-            }
-        }
-        startEngine()
-        prepareHapticEngine()
+        guard let format = audioFormat else { return }
+        for node in playerNodes { engine.connect(node, to: bus, format: format) }
     }
 
     private func setupAudioSession() {
@@ -420,15 +420,15 @@ class SoundManager {
 
         let node = playerNodes[nextNode]
         nextNode = (nextNode + 1) % playerNodes.count
-        node.play()
-        if startOffset <= 0 {
-            node.scheduleBuffer(buffer, at: nil)
-        } else {
-            let start = AVAudioTime(
-                sampleTime: (node.lastRenderTime?.sampleTime ?? 0) + AVAudioFramePosition(sampleRate * startOffset),
-                atRate: sampleRate
-            )
-            node.scheduleBuffer(buffer, at: start)
+        if !Self.play(buffer, on: node, after: startOffset) {
+            // This tone is lost; rebuild so the next one has a working graph
+            engine.stop()
+            connectGraph()
         }
+    }
+
+    /// False, rather than a crash, when AVFAudio won't play.
+    static func play(_ buffer: AVAudioPCMBuffer, on node: AVAudioPlayerNode, after offset: Double) -> Bool {
+        TonePlayer.play(buffer, on: node, afterFrames: AVAudioFramePosition(buffer.format.sampleRate * offset))
     }
 }

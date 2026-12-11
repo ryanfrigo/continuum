@@ -1,7 +1,9 @@
-Reminders on the days you pick. Cardio Monday, Wednesday and Friday; weights the other days. Someone asked for it on November 5.
+Your history has a second copy now. Someone told me theirs was gone. I never confirmed what happened to them, but I found two ways it could: iOS empties the app's data when you sign out of iCloud, and a phone set to another calendar (Japanese, Buddhist) could hide every day you'd marked. The calendar bug is fixed. For the other one, Continuum keeps its own copy on your iPhone and offers to put back what's missing. That copy goes if you delete the app; iCloud covers you there.
 
-Fewer colours. 3.10 ran a habit through seven of them, dark red to pink, and a full home screen looked like a pack of highlighters. Now there are five: ember, amber, green, blue, deep blue. The icon matches.
+Your streak is on each card, next to the percentage.
 
-The celebrations stopped overselling. Seven days done spread over three weeks used to say "a week's worth". Now it says "in 19 days", and "every day so far" only when it was. A level shows your real number, not the line you crossed.
+Tap "continuum" at the top to call it something else.
 
-On iOS 26, an optional Live Activity lists what's still open after 9 pm (Settings → Lock Screen).
+Hold a habit and its squares light up one by one until the day is marked.
+
+The shine on finished cards no longer moves when you tilt your phone. I also fixed a crash that could hit when you marked a few habits quickly.

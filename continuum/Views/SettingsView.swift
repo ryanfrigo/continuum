@@ -352,13 +352,17 @@ struct SettingsView: View {
     }
 
     private func deleteAllHabits() {
+        // Read before the delete: a deleted habit's fields may be gone
+        let ids = Set(allHabits.map(\.id))
         NotificationManager.shared.sync(habits: [])
-        CompletionLedger.deleteMarks(for: Set(allHabits.map(\.id)), in: modelContext)
+        CompletionLedger.deleteMarks(for: ids, in: modelContext)
+        HistoryVault.shared.forgetAll()
         for habit in allHabits {
             modelContext.delete(habit)
         }
         try? modelContext.save()
         // Clean up widget data
+        for id in ids { HabitDataManager.shared.removeHabitData(for: id) }
         HabitDataManager.shared.saveAllHabitIds([])
         HabitDataManager.shared.updateWidgetTimeline()
         dismiss()

@@ -118,7 +118,7 @@ final class Habit {
     /// working array and records each changed day in the per-day sync ledger
     /// (see CompletionMark). Writing the array directly would sync
     /// last-writer-wins and be overruled by the ledger on the next reconcile.
-    func setCompletedKeys(_ newKeys: Set<Int>) {
+    func setCompletedKeys(_ newKeys: Set<Int>, modifiedAt: Date = Date()) {
         let oldKeys = completedDayKeys
         guard newKeys != oldKeys else { return }
         completedDatesArray = newKeys.sorted().map { ContinuumDay.storageDate(for: $0) }
@@ -126,7 +126,6 @@ final class Habit {
         // A habit not yet inserted has nothing to sync; reconcile imports its days later.
         guard let context = modelContext else { return }
         let habitId = id
-        let now = Date()
         // One fetch for the habit, not one per day: reset or set-streak can touch hundreds
         let existing = (try? context.fetch(FetchDescriptor<CompletionMark>(
             predicate: #Predicate { $0.habitId == habitId }
@@ -137,9 +136,9 @@ final class Habit {
             // Update the existing mark in place so repeated toggles don't pile up records
             if let mark = markByDay[key] {
                 mark.isCompleted = completed
-                mark.modifiedAt = now
+                mark.modifiedAt = modifiedAt
             } else {
-                context.insert(CompletionMark(habitId: habitId, dayKey: key, isCompleted: completed, modifiedAt: now))
+                context.insert(CompletionMark(habitId: habitId, dayKey: key, isCompleted: completed, modifiedAt: modifiedAt))
             }
         }
     }
@@ -240,23 +239,31 @@ final class Habit {
     // MARK: - Migration
 
     /// Rewrites any legacy (midnight-local) stored dates into canonical
-    /// noon-UTC form. Idempotent and cheap — safe to call on every launch.
+    /// noon-UTC form, and any day kept under another calendar's year as its
+    /// Gregorian date. Idempotent and cheap — safe to call on every launch.
     /// Returns true if anything changed.
     @discardableResult
     func migrateToCanonicalStorage() -> Bool {
         var changed = false
 
+        func needsWork(_ dates: [Date]) -> Bool {
+            dates.contains {
+                let key = ContinuumDay.key(forStorage: $0)
+                return !ContinuumDay.isCanonical($0) || ContinuumDay.repaired(key) != key
+            }
+        }
+
         let completed = completedDatesArray
-        if completed.contains(where: { !ContinuumDay.isCanonical($0) }) {
-            completedDatesArray = ContinuumDay.keys(fromStorage: completed)
+        if needsWork(completed) {
+            completedDatesArray = Set(ContinuumDay.keys(fromStorage: completed).map(ContinuumDay.repaired))
                 .sorted()
                 .map { ContinuumDay.storageDate(for: $0) }
             changed = true
         }
 
         let frozen = freezeUsedDatesArray
-        if !frozen.isEmpty, frozen.contains(where: { !ContinuumDay.isCanonical($0) }) {
-            freezeUsedDatesArray = ContinuumDay.keys(fromStorage: frozen)
+        if needsWork(frozen) {
+            freezeUsedDatesArray = Set(ContinuumDay.keys(fromStorage: frozen).map(ContinuumDay.repaired))
                 .sorted()
                 .map { ContinuumDay.storageDate(for: $0) }
             changed = true

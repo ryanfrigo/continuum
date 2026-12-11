@@ -7,6 +7,7 @@
 //  timezone-change scenarios that silently corrupt naive habit trackers.
 //
 
+import AVFAudio
 import Testing
 import Foundation
 @testable import continuum
@@ -1531,6 +1532,228 @@ struct HomeScreenTests {
         #expect(grid.columns[1] == [ids[0], ids[1]])
         #expect(grid.rows == [ids[2], ids[0], ids[3], ids[1], ids[4]])
         #expect(grid.rebalanceStep(isDone: { done.contains($0) }) == nil)
+    }
+}
+}
+
+// MARK: - Sound
+
+@Suite
+struct TonePlaybackTests {
+    /// play() on a running engine whose graph has come apart raises "player
+    /// started when in a disconnected state", which took the app down with it.
+    @Test func aRefusedToneIsSkippedNotACrash() throws {
+        let engine = AVAudioEngine(), node = AVAudioPlayerNode()
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 441))
+        buffer.frameLength = 441
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        try engine.start()
+        #expect(SoundManager.play(buffer, on: node, after: 0))
+        #expect(SoundManager.play(buffer, on: node, after: 0.05))
+
+        node.stop()
+        engine.disconnectNodeOutput(node)
+        #expect(engine.isRunning)
+        #expect(!SoundManager.play(buffer, on: node, after: 0))
+    }
+}
+
+// MARK: - Keeping history
+
+extension ContinuumSerializedTests {
+@MainActor
+@Suite(.serialized)
+struct HistorySafetyTests {
+    let container: ModelContainer
+    let file = URL.temporaryDirectory.appending(path: "vault-\(UUID().uuidString).json")
+    let days: Set<Int> = [20261101, 20261102, 20261104]
+    var context: ModelContext { container.mainContext }
+
+    init() throws {
+        ContinuumDay.calendar = utc
+        container = try ModelContainer(
+            for: Habit.self, CompletionMark.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+        )
+    }
+
+    private func addHabit(_ name: String = "Run") -> Habit {
+        let habit = Habit(name: name, order: 3, reminderEnabled: true, reminderHour: 7)
+        context.insert(habit)
+        habit.setCompletedKeys(days)
+        return habit
+    }
+
+    /// What iOS does on an iCloud sign-out: every row goes, marks included.
+    private func wipeStore() throws {
+        for habit in try context.fetch(FetchDescriptor<Habit>()) { context.delete(habit) }
+        for mark in try context.fetch(FetchDescriptor<CompletionMark>()) { context.delete(mark) }
+        try context.save()
+    }
+
+    @Test func aWipedStoreIsNoticedAndRestored() throws {
+        let vault = HistoryVault(file: file)
+        let id = addHabit().id
+        #expect(vault.check(in: context).isEmpty)
+        try wipeStore()
+
+        // A new launch, twice: an empty store must never empty the copy
+        _ = HistoryVault(file: file).check(in: context)
+        let lost = HistoryVault(file: file).check(in: context)
+        #expect(lost.map(\.id) == [id] && lost.first?.days == days)
+
+        vault.restore(lost, in: context)
+        let back = try #require(try context.fetch(FetchDescriptor<Habit>()).first)
+        #expect(back.id == id && back.name == "Run" && back.order == 3)
+        #expect(back.completedDayKeys == days)
+        #expect(back.reminderEnabled && back.reminderHour == 7)
+        #expect(try context.fetch(FetchDescriptor<CompletionMark>()).count == days.count)
+        #expect(vault.check(in: context).isEmpty)
+    }
+
+    @Test func anOverwrittenHistoryIsNoticed() throws {
+        let vault = HistoryVault(file: file)
+        let habit = addHabit()
+        _ = vault.check(in: context)
+        // Another device's old copy wins, with no mark saying anyone removed days
+        habit.completedDatesArray = [ContinuumDay.storageDate(for: 20261104)]
+        let lost = vault.check(in: context)
+        #expect(lost.first?.days == [20261101, 20261102])
+        vault.restore(lost, in: context)
+        #expect(habit.completedDayKeys == days)
+    }
+
+    @Test func removalsOnPurposeAreNotLosses() throws {
+        let vault = HistoryVault(file: file)
+        let undone = addHabit("Undo"), erased = addHabit("Erase"), deleted = addHabit("Delete")
+        _ = vault.check(in: context)
+
+        undone.setCompleted(false, forDayKey: 20261104)
+        erased.resetProgress()
+        CompletionLedger.deleteMarks(for: [deleted.id], in: context)
+        vault.forget([deleted.id])
+        context.delete(deleted)
+        #expect(vault.check(in: context).isEmpty)
+    }
+
+    @Test func iRemovedItStopsTheOffer() throws {
+        let vault = HistoryVault(file: file)
+        _ = addHabit()
+        _ = vault.check(in: context)
+        try wipeStore()
+        vault.accept(vault.check(in: context))
+        #expect(vault.check(in: context).isEmpty)
+    }
+
+    @Test func deletingEverythingLeavesNoCopy() throws {
+        let vault = HistoryVault(file: file)
+        let one = addHabit("One")
+        _ = addHabit("Two")
+        _ = vault.check(in: context)
+        vault.forget([one.id])      // leaves a previous copy
+        vault.forgetAll()
+        try wipeStore()
+        #expect(vault.check(in: context).isEmpty)
+        let name = file.deletingPathExtension().lastPathComponent
+        let files = try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
+        #expect(files.filter { $0.hasPrefix(name) } == [file.lastPathComponent])
+    }
+
+    @Test func aDamagedCopyIsNotWrittenOver() throws {
+        try Data("not json".utf8).write(to: file)
+        _ = addHabit()
+        #expect(HistoryVault(file: file).check(in: context).isEmpty)
+        #expect(try Data(contentsOf: file) == Data("not json".utf8))
+    }
+
+    /// Deleted on the phone: the iPad gets the deletes and the one mark left
+    /// behind, and its own vault still has the habit.
+    @Test func aHabitDeletedOnAnotherDeviceIsNotALoss() throws {
+        let iPad = HistoryVault(file: file)
+        let gone = addHabit("Gone"), kept = addHabit("Kept")
+        _ = iPad.check(in: context)
+        CompletionLedger.deleteMarks(for: [gone.id], in: context)
+        context.delete(gone)
+        try context.save()
+        #expect(iPad.check(in: context).isEmpty)
+
+        // Nor does that mark hide a real loss of the others later
+        let id = kept.id
+        try wipeStore()
+        #expect(iPad.check(in: context).map(\.id) == [id])
+    }
+
+    @Test func twoRestoredCopiesAreNeverATieForDedupe() throws {
+        let vault = HistoryVault(file: file)
+        let created = addHabit().createdAt
+        _ = vault.check(in: context)
+        var restored: [Date] = []
+        for _ in 0..<2 {
+            try wipeStore()
+            vault.restore(HistoryVault(file: file).check(in: context), in: context)
+            restored.append(try #require(try context.fetch(FetchDescriptor<Habit>()).first).createdAt)
+        }
+        // The original, if it comes back, is the oldest and so the one kept
+        #expect(restored[0] != restored[1] && restored.allSatisfy { $0 > created })
+    }
+
+    @Test func aDayRemovedElsewhereStaysRemovedAfterARestore() throws {
+        let vault = HistoryVault(file: file)
+        let id = addHabit().id
+        _ = vault.check(in: context)
+        try wipeStore()
+        vault.restore(vault.check(in: context), in: context)
+        // The other device's earlier un-mark arrives after the restore
+        context.insert(CompletionMark(habitId: id, dayKey: 20261104, isCompleted: false,
+                                      modifiedAt: Date().addingTimeInterval(-3600)))
+        let habits = try context.fetch(FetchDescriptor<Habit>())
+        CompletionLedger.reconcile(habits: habits, in: context)
+        #expect(habits.first?.completedDayKeys == [20261101, 20261102])
+        #expect(vault.check(in: context).isEmpty)
+    }
+
+    @Test func aDayUnderAnotherCalendarNeverEntersTheCopy() throws {
+        let vault = HistoryVault(file: file)
+        let habit = addHabit()
+        habit.setCompleted(true, forDayKey: 25691105)
+        _ = vault.check(in: context)
+        CompletionLedger.repairDays(in: context)
+        habit.migrateToCanonicalStorage()
+        #expect(habit.completedDayKeys.contains(20261105))
+        #expect(vault.check(in: context).isEmpty)
+    }
+
+    @Test func changingThePhonesCalendarKeepsTheSameDays() {
+        let now = date(2026, 11, 9)
+        for id in [Calendar.Identifier.gregorian, .buddhist, .japanese, .persian, .islamicUmmAlQura] {
+            var cal = Calendar(identifier: id)
+            cal.timeZone = utc.timeZone
+            #expect(ContinuumDay.key(for: now, calendar: cal) == 20261109)
+        }
+    }
+
+    @Test func daysKeptUnderAnotherCalendarAreRepaired() {
+        for id in [Calendar.Identifier.buddhist, .japanese, .persian, .islamicUmmAlQura] {
+            var cal = Calendar(identifier: id)
+            cal.timeZone = utc.timeZone
+            // The key as older versions made it
+            let c = cal.dateComponents([.year, .month, .day], from: date(2026, 11, 9))
+            let oldKey = c.year! * 10_000 + c.month! * 100 + c.day!
+            #expect(oldKey != 20261109)
+            #expect(ContinuumDay.repaired(oldKey) == 20261109, "\(id)")
+
+            let habit = Habit(name: "Run")
+            context.insert(habit)
+            habit.setCompleted(true, forDayKey: oldKey)
+            CompletionLedger.repairDays(in: context)
+            #expect(habit.migrateToCanonicalStorage())
+            CompletionLedger.reconcile(habits: [habit], in: context)
+            #expect(habit.completedDayKeys == [20261109], "\(id)")
+            #expect(!habit.migrateToCanonicalStorage())
+        }
+        #expect(ContinuumDay.repaired(20261109) == 20261109)
     }
 }
 }

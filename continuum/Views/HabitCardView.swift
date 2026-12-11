@@ -34,6 +34,10 @@ struct HabitCardView: View {
     // Completion progress states
     @State private var isAnimatingCompletion = false
     @State private var completionProgress: CGFloat = 0
+    /// 0 → 1 as the charge held in the grid runs into the day just marked;
+    /// 1 at rest (nothing drawn).
+    @State private var chargeLanding: Double = 1
+    private let landingDuration: Double = 0.2
 
     // Tap-then-hold backfills yesterday. The tap's feedback (hint / undo)
     // shows at once; a second press inside the window clears it, and the undo
@@ -281,6 +285,8 @@ struct HabitCardView: View {
         if let trend = habit.consistencyTrend, trend != 0 {
             parts.append(trend > 0 ? "up \(trend) points this week" : "down \(-trend) points this week")
         }
+        let streak = habit.displayStreak
+        if streak > 0 { parts.append("\(streak) day streak") }
         parts.append(habit.isCompletedToday ? "done today" : "not done today")
         if habit.isStrong { parts.append("habit strong") }
         return parts.joined(separator: ", ")
@@ -322,7 +328,7 @@ struct HabitCardView: View {
         )
         .overlay {
             if habit.isCompletedToday {
-                TiltSheenBorder(cornerRadius: cornerRadius, lineWidth: 3)
+                SheenBorder(cornerRadius: cornerRadius, lineWidth: 3)
                     .transition(.opacity)
             }
         }
@@ -357,16 +363,11 @@ struct HabitCardView: View {
     }
 
     private var consistencySection: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        let streak = habit.displayStreak
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
             if let percent = consistency.percent {
                 percentText(percent)
                     .foregroundStyle(themeColor)
-
-                    // The number catches the light as the phone tilts
-                    .overlay {
-                        TiltSheenFill(intensity: 0.6)
-                            .mask { percentText(percent) }
-                    }
 
                 if let trend = habit.consistencyTrend, trend != 0 {
                     TrendLabel(trend: trend, size: 10)
@@ -386,6 +387,20 @@ struct HabitCardView: View {
                 Image(systemName: "star.fill")
                     .font(.system(size: 9))
                     .foregroundStyle(HabitPalette.gold)
+            }
+
+            // The current run, as on the stats screen
+            if streak > 0 {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Image(systemName: "flame.fill")
+                        .font(.system(size: 9))
+                    Text("\(streak)")
+                        .font(.system(size: 13, weight: .semibold))
+                        .contentTransition(.numericText(value: Double(streak)))
+                        .animation(.snappy, value: streak)
+                }
+                .foregroundStyle(Color.white.opacity(0.6))
+                .fixedSize()
             }
         }
         // Same height with or without a number, so neighbouring cards line up
@@ -455,21 +470,10 @@ struct HabitCardView: View {
                         }
                     }
                     .drawingGroup() // Render as single layer for better performance
-                    // Filled days catch the light as the phone tilts
                     .overlay {
-                        if flags.contains(true) {
-                            TiltSheenFill()
-                                .mask {
-                                    LazyVGrid(columns: columns, spacing: spacing) {
-                                        ForEach(0..<gridDays, id: \.self) { idx in
-                                            RoundedRectangle(cornerRadius: 2)
-                                                .fill(flags[idx] ? Color.white : Color.clear)
-                                                .frame(width: dotSize, height: dotSize)
-                                        }
-                                    }
-                                    .drawingGroup()
-                                }
-                        }
+                        HoldCharge(progress: completionProgress, landing: chargeLanding,
+                                   target: rippleOrigin,
+                                   filled: flags, color: color, dotSize: dotSize, spacing: spacing)
                     }
                 }
             }
@@ -692,6 +696,7 @@ struct HabitCardView: View {
     private func startCompletion(backfilling date: Date? = nil) {
         isAnimatingCompletion = true
         backfillDate = date
+        rippleOrigin = date == nil ? 0 : 1
         completionProgress = 0
         UsageReporter.shared.note(.holdStarted)
         showHoldHint = false
@@ -732,6 +737,8 @@ struct HabitCardView: View {
     private func finishCompletion() {
         isAnimatingCompletion = false
         completionProgress = 0
+        // The charge runs into the day's square first, then everything opens
+        let landing = reduceMotion ? 0 : landingDuration
 
         // Variable reward: occasionally the completion goes golden
         isRareCompletion = Int.random(in: 0..<15) == 0
@@ -748,6 +755,8 @@ struct HabitCardView: View {
         // Reduce Motion keeps the timing and the haptics, drops the travel
         withAnimation(reduceMotion ? .easeOut(duration: 0.3) : .spring(response: 0.3, dampingFraction: 0.5)) {
             cardScale = reduceMotion ? 1.0 : (isRareCompletion ? 1.08 : 1.05)
+        }
+        withAnimation((reduceMotion ? Animation.easeOut(duration: 0.3) : .spring(response: 0.3, dampingFraction: 0.5)).delay(landing)) {
             centerIconScale = 1.0
             centerIconOpacity = 1.0
             rippleScale = reduceMotion ? 1.0 : (isRareCompletion ? 11.0 : 8.0)
@@ -770,26 +779,32 @@ struct HabitCardView: View {
         if !reduceMotion {
             // A swell rolls out through the grid from the day just marked
             rippleOrigin = isBackfill ? 1 : 0
-            rippleToken += 1
+            chargeLanding = 0
+            withAnimation(.easeIn(duration: landing)) { chargeLanding = 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + landing) { rippleToken += 1 }
         }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            withAnimation(.easeOut(duration: 0.4)) { cardScale = 1.0 }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + landing + 0.3) {
             withAnimation(.easeOut(duration: 0.4)) {
-                cardScale = 1.0
                 rippleOpacity = 0
                 centerIconOpacity = 0
             }
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + landing + 0.8) {
             showCompletionEffect = false
         }
 
         if !reduceMotion {
-            burstToken += 1
-            SoundManager.shared.triggerBloomSwell()
-            bloomProgress = 0
-            withAnimation(.easeOut(duration: 1.8)) { bloomProgress = 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + landing) {
+                burstToken += 1
+                SoundManager.shared.triggerBloomSwell()
+                bloomProgress = 0
+                withAnimation(.easeOut(duration: 1.8)) { bloomProgress = 1 }
+            }
         }
 
         // Gold for a moment, then ease into the done look
@@ -899,6 +914,65 @@ struct RippleFrame: Animatable {
     var animatableData: AnimatablePair<CGFloat, Double> {
         get { AnimatablePair(scale, brightness) }
         set { scale = newValue.first; brightness = newValue.second }
+    }
+}
+
+/// The hold, drawn in the grid: squares light one by one from the oldest day
+/// toward the one being marked. When the hold lands they all run into it.
+private struct HoldCharge: View, Animatable {
+    var progress: CGFloat
+    var landing: Double
+    /// The square being marked: 0 today, 1 yesterday.
+    let target: Int
+    let filled: [Bool]
+    let color: Color
+    let dotSize: CGFloat
+    let spacing: CGFloat
+    /// Room around the grid for the glow.
+    private static let bleed: CGFloat = 8
+
+    var animatableData: AnimatablePair<CGFloat, Double> {
+        get { AnimatablePair(progress, landing) }
+        set { progress = newValue.first; landing = newValue.second }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            guard progress > 0 || landing < 1 else { return }
+            let reach = landing < 1 ? 1 : Double(progress)
+            let inset = (size.width - dotSize * 7 - spacing * 6) / 2
+            func square(_ i: Int) -> CGPoint {
+                CGPoint(x: inset + CGFloat(i % 7) * (dotSize + spacing), y: Self.bleed + CGFloat(i / 7) * (dotSize + spacing))
+            }
+            let end = square(target)
+            var glow = context
+            glow.blendMode = .plusLighter
+            glow.addFilter(.shadow(color: color.opacity(0.9), radius: 4))
+            let last = filled.count - 1
+            for i in target...last {
+                // Oldest first; today's own square is the last to catch
+                let turn = Double(last - i) / Double(last - target + 1)
+                let lit = max(0, min(1, (reach - turn) * 9))
+                guard lit > 0 else { continue }
+                // The one that just caught burns brightest
+                let flash = landing < 1 ? 1 : max(0, 1 - (reach - turn) * 5)
+                let home = square(i)
+                // Farther squares leave first, so they arrive together
+                let run = landing >= 1 ? 0 : min(1, landing * (1 + 0.5 * turn))
+                let size = dotSize * (1 - 0.35 * run)
+                let rect = CGRect(x: home.x + (end.x - home.x) * run + (dotSize - size) / 2,
+                                  y: home.y + (end.y - home.y) * run + (dotSize - size) / 2,
+                                  width: size, height: size)
+                let path = Path(roundedRect: rect, cornerRadius: 2)
+                // They pile up on the way in, so each one dims or it all goes white
+                let share = 1 - 0.75 * run
+                glow.fill(path, with: .color(color.opacity((lit * (filled[i] ? 0.45 : 0.3) + flash * 0.3) * share)))
+                glow.fill(path, with: .color(.white.opacity((lit * (filled[i] ? 0.18 : 0.05) + flash * 0.35) * share * (1 - run))))
+            }
+        }
+        .padding(-Self.bleed)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

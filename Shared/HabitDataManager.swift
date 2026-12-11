@@ -44,14 +44,41 @@ enum ContinuumDay {
 
     // MARK: Day keys (yyyymmdd as Int)
 
-    /// Day key for a live date (e.g. `Date()`), interpreted in the user's calendar.
+    /// Day key for a live date (e.g. `Date()`), in the user's time zone. Always
+    /// a Gregorian date: under a Japanese or Buddhist calendar the year would be
+    /// 8 or 2569, and changing the phone's calendar would hide every past day.
     static func key(for date: Date, calendar: Calendar? = nil) -> Int {
-        let cal = calendar ?? ContinuumDay.calendar
+        var cal = utcCalendar
+        cal.timeZone = (calendar ?? ContinuumDay.calendar).timeZone
         let c = cal.dateComponents([.year, .month, .day], from: date)
         return (c.year ?? 1970) * 10_000 + (c.month ?? 1) * 100 + (c.day ?? 1)
     }
 
-    /// Today's day key in the user's calendar.
+    /// Keys written before 3.12 under another calendar, by the years only that
+    /// calendar could have produced.
+    private static let otherCalendars: [(years: ClosedRange<Int>, calendar: Calendar.Identifier)] = [
+        (1...40, .japanese),               // Reiwa
+        (1390...1430, .persian),
+        (1437...1490, .islamicUmmAlQura),
+        (2550...2650, .buddhist),
+    ]
+
+    /// A day key as its Gregorian date. Gregorian keys come back unchanged.
+    static func repaired(_ key: Int) -> Int {
+        guard let other = otherCalendars.first(where: { $0.years.contains(key / 10_000) }) else { return key }
+        var cal = Calendar(identifier: other.calendar)
+        cal.timeZone = utcCalendar.timeZone
+        var c = DateComponents()
+        if other.calendar == .japanese { c.era = cal.component(.era, from: Date()) }
+        c.year = key / 10_000
+        c.month = (key / 100) % 100
+        c.day = key % 100
+        c.hour = 12
+        guard let date = cal.date(from: c) else { return key }
+        return ContinuumDay.key(for: date, calendar: utcCalendar)
+    }
+
+    /// Today's day key in the user's time zone.
     static func todayKey() -> Int {
         key(for: Date())
     }

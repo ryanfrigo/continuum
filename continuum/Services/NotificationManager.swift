@@ -266,6 +266,11 @@ final class NotificationManager {
             components.day = item.dayKey % 100
             components.hour = item.hour
             components.minute = item.minute
+            // Day keys are Gregorian; without this a phone set to another
+            // calendar reads 2026 as a year long gone and never fires
+            if Calendar.current.identifier != .gregorian {
+                components.calendar = Calendar(identifier: .gregorian)
+            }
             let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
 
             // Same identifier replaces the pending request, refreshing its text.

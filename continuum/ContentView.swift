@@ -57,6 +57,20 @@ struct ContentView: View {
     @State private var deletingHabit: Habit? = nil
     @State private var erasingHabit: Habit? = nil
     @State private var showOverallStats = false
+    /// The title over the grid: theirs to change, "continuum" until they do.
+    @AppStorage("homeTitle") private var homeTitle = "continuum"
+    @State private var editingTitle = false
+    /// History the store has lost, offered back from the app's own copy.
+    @State private var missingHistory: [VaultHabit] = []
+    @State private var offeringRestore = false
+    /// Asked once per launch; "Not now" asks again next time.
+    @State private var restoreOffered = false
+    @State private var checkingHistory = false
+    /// When iCloud last finished delivering, since the app came forward.
+    @State private var lastImport: Date?
+    /// Seconds spent waiting for that.
+    @State private var importWait = 0
+    @State private var titleDraft = ""
 
     // Perfect day / perfect week state
     @State private var showPerfectDay = false
@@ -338,6 +352,25 @@ struct ContentView: View {
             // them while skipping both CANCEL's restore and SAVE's widget sync
             .interactiveDismissDisabled()
         }
+        .alert("Some history is missing", isPresented: $offeringRestore) {
+            Button("Restore") { restoreMissingHistory() }
+            Button("I removed it", role: .destructive) { HistoryVault.shared.accept(missingHistory) }
+            Button("Not now", role: .cancel) { }
+        } message: {
+            let days = missingHistory.reduce(0) { $0 + $1.days.count }
+            let names = missingHistory.prefix(3).map(\.name).joined(separator: ", ")
+            let more = missingHistory.count > 3 ? " and \(missingHistory.count - 3) more" : ""
+            Text("\(days) \(days == 1 ? "day" : "days") done in \(names)\(more) can't be found. This can happen when iCloud is signed out or turned off. Continuum kept its own copy.")
+        }
+        .alert("Change title", isPresented: $editingTitle) {
+            TextField("continuum", text: $titleDraft)
+            Button("Save") {
+                // Cleared means back to the app's own name
+                let title = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                homeTitle = title.isEmpty ? "continuum" : title
+            }
+            Button("Cancel", role: .cancel) { }
+        }
         .confirmationDialog("Delete Habit", isPresented: isPresent($deletingHabit),
                             titleVisibility: .visible, presenting: deletingHabit) { habit in
             Button("Delete", role: .destructive) { handleHabitAction(.delete, for: habit) }
@@ -411,6 +444,7 @@ struct ContentView: View {
             NotificationManager.shared.clearBadge()
             refreshTrigger.toggle()
             reportUsage()
+            checkHistory()
         }
         // Added, archived or deleted habits re-sort; completions don't
         .onChange(of: habits.map(\.id)) { refreshOrder() }
@@ -425,10 +459,16 @@ struct ContentView: View {
             syncNotifications()
             NotificationManager.shared.clearBadge()
             reportUsage()
+            checkHistory()
             maybeShowCheckIn()
         }
         // Someone who sets up and never returns still counts toward the funnel
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            // Save what was just marked: autosave may not get its turn
+            try? modelContext.save()
+            _ = HistoryVault.shared.check(in: modelContext)
+            lastImport = nil
+            importWait = 0
             reportUsage()
         }
         // CloudKit delivered changes while the app is open: merge them before
@@ -443,6 +483,13 @@ struct ContentView: View {
                 syncNotifications()
                 refreshTrigger.toggle()
             }
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: NSPersistentCloudKitContainer.eventChangedNotification)
+                .receive(on: DispatchQueue.main)
+        ) { note in
+            let event = note.userInfo?[NSPersistentCloudKitContainer.eventNotificationUserInfoKey] as? NSPersistentCloudKitContainer.Event
+            if let event, event.type == .import, event.succeeded { lastImport = event.endDate }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             // App sitting open across midnight: refresh "today" everywhere
@@ -472,7 +519,8 @@ struct ContentView: View {
     private var isPresentingSomething: Bool {
         showingAdd || showingSettings || showingOnboarding || showWalkthrough
             || showPerfectDay || showPerfectWeek || showReminderPrompt || showGraduation
-            || showShareSheet || statsHabit != nil || renamingHabit != nil || historyHabit != nil || showOverallStats || pendingReviewRequest
+            || showShareSheet || statsHabit != nil || renamingHabit != nil || historyHabit != nil || showOverallStats || editingTitle || offeringRestore || pendingReviewRequest
+            || showCheckIn || deletingHabit != nil || erasingHabit != nil
     }
 
     /// Asked once, two weeks after the first habit, while people still care.
@@ -616,10 +664,22 @@ struct ContentView: View {
             .hidingSharedBackground()
 
             ToolbarItem(placement: .principal) {
-                Text("continuum")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.3))
+                Button {
+                    SoundManager.shared.triggerSelectionHaptic()
+                    titleDraft = homeTitle
+                    editingTitle = true
+                } label: {
+                    Text(homeTitle)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.3))
+                        .lineLimit(1)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Changes this title")
             }
+            .hidingSharedBackground()
 
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -678,6 +738,7 @@ struct ContentView: View {
             HabitDataManager.shared.removeHabitData(for: habit.id)
             HabitDataManager.shared.updateWidgetTimeline()
             CompletionLedger.deleteMarks(for: [habit.id], in: modelContext)
+            HistoryVault.shared.forget([habit.id])
             modelContext.delete(habit)
             try? modelContext.save()
         case .archive:
@@ -963,10 +1024,48 @@ struct ContentView: View {
 
     // MARK: - Data Integrity
 
+    /// Update the app's own copy of the history, and offer back anything the
+    /// store has lost. Not while iCloud may still be delivering it: that takes
+    /// a finished import and 15 quiet seconds, or a minute without one.
+    private func checkHistory() {
+        lastImport = nil
+        importWait = 0
+        guard !checkingHistory else { return }
+        checkingHistory = true
+        Task { @MainActor in
+            defer { checkingHistory = false }
+            try? await Task.sleep(for: .seconds(6))
+            while true {
+                let missing = HistoryVault.shared.check(in: modelContext)
+                guard !missing.isEmpty, !restoreOffered else { return }
+                let delivered = lastImport.map { Date().timeIntervalSince($0) > 15 } ?? (importWait >= 60)
+                if delivered && !isPresentingSomething {
+                    restoreOffered = true
+                    missingHistory = missing
+                    offeringRestore = true
+                }
+                try? await Task.sleep(for: .seconds(5))
+                importWait += 5
+            }
+        }
+    }
+
+    private func restoreMissingHistory() {
+        // Looked up again: iCloud may have delivered some of it, or a removal,
+        // while the question was on screen
+        HistoryVault.shared.restore(HistoryVault.shared.check(in: modelContext), in: modelContext)
+        missingHistory = []
+        onboardingCompleted = true
+        refreshOrder()
+        refreshTrigger.toggle()
+        syncAllHabitsToWidget()
+        syncNotifications()
+    }
+
     /// One-time (idempotent) migration of legacy midnight-local dates to
     /// canonical noon-UTC storage. Runs before anything reads streaks.
     private func migrateAllHabitDates() {
-        var changed = false
+        var changed = CompletionLedger.repairDays(in: modelContext)
         for habit in allHabits {
             if habit.migrateToCanonicalStorage() { changed = true }
         }
@@ -1030,16 +1129,17 @@ struct ContentView: View {
                 unapplied.append(toggle)
                 continue
             }
-            let already = habit.completedDayKeys.contains(toggle.dayKey)
+            let dayKey = ContinuumDay.repaired(toggle.dayKey)
+            let already = habit.completedDayKeys.contains(dayKey)
             guard already != toggle.completed else { continue }
 
-            habit.setCompleted(toggle.completed, forDayKey: toggle.dayKey)
+            habit.setCompleted(toggle.completed, forDayKey: dayKey)
             touched = true
             if toggle.completed { UsageReporter.shared.note(.widgetMarked) }
 
             // Surface celebrations/graduation for today's completions
-            if toggle.completed && toggle.dayKey == ContinuumDay.todayKey() {
-                checkForMilestones(habit: habit, completed: true, dayKey: toggle.dayKey)
+            if toggle.completed && dayKey == ContinuumDay.todayKey() {
+                checkForMilestones(habit: habit, completed: true, dayKey: dayKey)
             }
         }
 
