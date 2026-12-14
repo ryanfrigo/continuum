@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// One text box that goes straight to Ryan. Used from Settings ("settings")
-/// and by the one-time check-in two weeks in ("checkin").
+/// and by the one-time check-in five days in ("checkin").
 struct FeedbackSheet: View {
     enum Kind: String {
         case settings, checkin

@@ -1,9 +1,5 @@
-Your history has a second copy now. Someone told me theirs was gone. I never confirmed what happened to them, but I found two ways it could: iOS empties the app's data when you sign out of iCloud, and a phone set to another calendar (Japanese, Buddhist) could hide every day you'd marked. The calendar bug is fixed. For the other one, Continuum keeps its own copy on your iPhone and offers to put back what's missing. That copy goes if you delete the app; iCloud covers you there.
+A small one.
 
-Your streak is on each card, next to the percentage.
+Continuum asks how it's going once. It used to wait two weeks; now it asks on day five, while you still remember what annoyed you.
 
-Tap "continuum" at the top to call it something else.
-
-Hold a habit and its squares light up one by one until the day is marked.
-
-The shine on finished cards no longer moves when you tilt your phone. I also fixed a crash that could hit when you marked a few habits quickly.
+Feedback is always in Settings. I read every note.

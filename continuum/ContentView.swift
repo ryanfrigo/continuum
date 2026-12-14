@@ -88,7 +88,7 @@ struct ContentView: View {
     @State private var pendingReviewRequest = false
     @State private var showWalkthrough = false
     @Environment(\.requestReview) private var requestReview
-    // One-time "how's it going?" two weeks after the first habit
+    // One-time "how's it going?" five days after the first habit
     @AppStorage("hasShownCheckIn") private var hasShownCheckIn = false
     @State private var showCheckIn = false
 
@@ -523,11 +523,12 @@ struct ContentView: View {
             || showCheckIn || deletingHabit != nil || erasingHabit != nil
     }
 
-    /// Asked once, two weeks after the first habit, while people still care.
+    /// Asked once, five days after the first habit: before the first review
+    /// request (7 days done), so an unhappy person has a private place to say so first.
     private func maybeShowCheckIn() {
         guard !hasShownCheckIn, onboardingCompleted,
               let first = habits.map(\.createdAt).min(),
-              Date().timeIntervalSince(first) >= 14 * 86_400 else { return }
+              Date().timeIntervalSince(first) >= 5 * 86_400 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             guard !hasShownCheckIn, !isPresentingSomething else { return }
             hasShownCheckIn = true
