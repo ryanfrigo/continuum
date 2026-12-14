@@ -75,6 +75,12 @@ struct ContentView: View {
     // Perfect day / perfect week state
     @State private var showPerfectDay = false
     @State private var showPerfectWeek = false
+    /// The day's last habit: every card breaks up into one mandala and back.
+    @State private var finale: Finale?
+    /// From the last completion until the finale is over. It puts the cards
+    /// in their places itself, so none sinks on its own meanwhile.
+    @State private var finaleDue = false
+    @State private var cardFrames = CardFrames()
 
     @AppStorage("hasCompletedOnboarding") private var onboardingCompleted = false
     @AppStorage("hasCompletedWalkthrough") private var walkthroughCompleted = false
@@ -311,6 +317,10 @@ struct ContentView: View {
                     }
 
                 }
+            }
+
+            if let finale {
+                FinaleView(finale: finale, frames: cardFrames)
             }
         }
         .sheet(isPresented: $showShareSheet) {
@@ -638,6 +648,7 @@ struct ContentView: View {
                                 showShareSheet = true
                             }
                         )
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { cardFrames.frames[habit.id] = $0 }
                         // No drag-reorder here: long press is the completion
                         // gesture. Reordering lives in Settings → Reorder Habits.
                     }
@@ -779,7 +790,7 @@ struct ContentView: View {
         if completed && dayKey == ContinuumDay.todayKey() {
             DispatchQueue.main.asyncAfter(deadline: .now() + sinkDelay) {
                 // By id: the habit may have been deleted in the meantime
-                guard isDoneToday(habitID) else { return }
+                guard isDoneToday(habitID), !finaleDue else { return }
                 settle(habitID)
             }
         } else if !completed {
@@ -873,7 +884,7 @@ struct ContentView: View {
 
             // A tile celebration is scheduled 0.8s out, so checking whether one
             // is on screen right now always says "no" — ask the events instead
-            let delay: Double = showGraduation ? 3.0
+            var delay: Double = showGraduation ? 3.0
                 : (tileEvent != nil ? 0.8 + TileCelebration.duration + 0.4 : 1.2)
 
             // 7, 14, 21... consecutive perfect days = perfect week(s)
@@ -882,6 +893,16 @@ struct ContentView: View {
                 asOfKey: ContinuumDay.todayKey()
             )
 
+            let firstToday = lastPerfectDayCelebrationKey != ContinuumDay.todayKey()
+            let playsFinale = firstToday && !reduceMotion
+            if playsFinale && !finaleDue {
+                // Past the completion's own bloom
+                let start = max(delay, 2.0)
+                finaleDue = true
+                Task { @MainActor in await playFinale(after: start) }
+                delay = start + Finale.total + 0.2
+            }
+
             if perfectRun > 0 && perfectRun % 7 == 0 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                     guard !showPerfectWeek else { return }
@@ -889,7 +910,7 @@ struct ContentView: View {
                         showPerfectWeek = true
                     }
                 }
-            } else if lastPerfectDayCelebrationKey != ContinuumDay.todayKey() {
+            } else if firstToday && !playsFinale {
                 // At most once per day — undo/redo must not re-trigger it
                 lastPerfectDayCelebrationKey = ContinuumDay.todayKey()
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
@@ -900,6 +921,32 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private func playFinale(after delay: Double) async {
+        defer { finaleDue = false }
+        try? await Task.sleep(for: .seconds(delay))
+        while isPresentingSomething { try? await Task.sleep(for: .seconds(0.3)) }
+        // Undone in the meantime: it plays when the day is complete again
+        guard allCompletedToday else { return }
+        lastPerfectDayCelebrationKey = ContinuumDay.todayKey()
+
+        let ids = habits.map(\.id)
+        finale = Finale(cards: sortedHabits.map {
+            Finale.Card(id: $0.id, progress: $0.colorProgress, days: $0.historyCompletionFlags())
+        })
+        SoundManager.shared.playDissolve()
+        withAnimation(.easeIn(duration: 0.45)) { for id in ids { dissolve[id] = 1 } }
+        try? await Task.sleep(for: .seconds(Finale.gather))
+        SoundManager.shared.triggerPerfectDayHaptic()
+        try? await Task.sleep(for: .seconds(Finale.hold / 2))
+        // Nothing to see move: deal the cards into their places now
+        grid = HabitColumns(ordered: habitSort.sorted(habits, keeping: frozenOrder).map(\.id), isDone: isDoneToday)
+        try? await Task.sleep(for: .seconds(Finale.hold / 2 + 0.35))
+        SoundManager.shared.playReform()
+        withAnimation(.easeOut(duration: 0.4)) { for id in ids { dissolve[id] = 0 } }
+        try? await Task.sleep(for: .seconds(Finale.fall - 0.35))
+        finale = nil
     }
 
     private func initializeHabitOrders() {

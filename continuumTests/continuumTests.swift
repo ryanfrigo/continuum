@@ -1757,3 +1757,53 @@ struct HistorySafetyTests {
     }
 }
 }
+
+@Suite(.serialized)
+struct FinaleTests {
+    @Test("The finale's mandala is everyone's four weeks, in square rings, the same eight ways")
+    @MainActor func mandala() {
+        let none = [Bool](repeating: false, count: 28), all = [Bool](repeating: true, count: 28)
+        let finale = Finale(cards: [.init(id: UUID(), progress: 0.5, days: all), .init(id: UUID(), progress: 0, days: none)])
+        #expect(finale.rings.count == 4)
+        #expect(finale.rings.allSatisfy { $0.card == 0 })
+        let many = Finale(cards: (0..<20).map { _ in .init(id: UUID(), progress: 0.5, days: all) })
+        #expect(many.rings.count == Finale.maxRings)
+
+        // A square ring r out has 8r squares, each once
+        for r in 1...20 {
+            let ring = Finale.ring(r)
+            #expect(ring.count == 8 * r)
+            #expect(Set(ring.map { "\($0.x),\($0.y)" }).count == ring.count)
+        }
+
+        // Every pattern of a week is mirrored the same eight ways
+        for pattern in 0..<128 {
+            let week = (0..<7).map { pattern >> $0 & 1 == 1 }
+            for r in 1...12 {
+                for spot in Finale.ring(r) {
+                    let lit = Finale.isLit(spot, ring: r, done: week)
+                    for mirror in [Finale.Spot(x: -spot.x, y: spot.y), Finale.Spot(x: spot.x, y: -spot.y), Finale.Spot(x: spot.y, y: spot.x)] {
+                        #expect(Finale.isLit(mirror, ring: r, done: week) == lit)
+                    }
+                }
+                // A full week lights the whole ring, an empty one none of it
+                if pattern == 127 { #expect(Finale.ring(r).allSatisfy { Finale.isLit($0, ring: r, done: week) }) }
+                if pattern == 0 { #expect(!Finale.ring(r).contains { Finale.isLit($0, ring: r, done: week) }) }
+            }
+        }
+
+        // Done squares land on their own habit's lit squares, the rest on unlit ones
+        let half = (0..<28).map { $0 % 2 == 0 }
+        let mixed = Finale(cards: [.init(id: UUID(), progress: 0.3, days: half), .init(id: UUID(), progress: 0.9, days: all)])
+        for (c, card) in mixed.cards.enumerated() {
+            for cell in 0..<28 {
+                let spot = mixed.targets[c][cell]
+                let r = max(abs(spot.x), abs(spot.y))
+                #expect(r >= 1 && r <= mixed.rings.count)
+                let ring = mixed.rings[r - 1]
+                let lit = Finale.isLit(spot, ring: r, done: ring.done)
+                if card.days[27 - cell] { #expect(lit && ring.card == c) } else { #expect(!lit) }
+            }
+        }
+    }
+}
